@@ -1,0 +1,899 @@
+---
+title: "SutarS.DA5030.Project"
+author: "Sutar, Samruddhi"
+date: "2024-11-18"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r r setup, include=FALSE}
+library(readr) 
+library(ggplot2)
+library(tidyverse)
+library(dplyr)
+library(corrplot)
+library(gridExtra)
+library(rpart)
+library(rpart.plot)
+library(caret)
+library(gmodels)
+library(e1071)  
+library(caTools)
+library(ipred) 
+library(tidyr)
+```
+
+The above code chunk loads all the necessary libraries required to run this file.
+
+# Data Acquisition
+```{r /data}
+heart_data <- read_csv("https://drive.google.com/uc?export=download&id=1k5KA7n2cSXWA4K2pjFcWGaq72aoipX55")
+head(heart_data)
+summary(heart_data)
+str(heart_data)
+```
+This code chunk loads the data via a URL. I have inspected the data using head(), summary() and str(). The dataset contains 299 observations and 13 columns. It is taken from the UC Irvine Machine Learning Repository. It is the Heart Failure Clinical Records Dataset (https://archive.ics.uci.edu/dataset/519/heart+failure+clinical+records). The target variable is DEATH_EVENT. It is categorical and 0 = the patient is alive and 1 = death.  
+
+# Data Exploration
+## Exploratory Data Plots
+
+The code chunks below explore how the data is distributed in the form of graphs.
+```{r /plots}
+# Histogram for Age
+ggplot(heart_data, aes(x = age)) + 
+  geom_histogram(bins = 30, fill = "blue", 
+                 color = "black", alpha = 0.7) + 
+  labs(title = "Histogram of Age", x = "Age", y = "Frequency")
+
+# Histogram for Serum Creatinine
+ggplot(heart_data, aes(x = serum_creatinine)) + 
+  geom_histogram(bins = 30, fill = "green", color = "black", alpha = 0.7) + 
+  labs(title = "Histogram of Serum Creatinine", x = "Serum Creatinine (mg/dL)", 
+       y = "Frequency")
+```
+Histogram of age:
+This histogram shows the distribution of heart patients by age, with the x-axis representing age groups and the y-axis showing the frequency of patients in each group. The majority of patients are aged between 50 and 70, indicating that heart-related issues are more prevalent in this age range. 
+
+Histogram of Serum Creatinine:
+This histogram shows the distribution of serum creatinine levels (mg/dL) in the dataset. Most patients have serum creatinine levels below 1.5 mg/dL, indicating a normal or near-normal range. Higher levels above 2 mg/dL are less frequent, with a few outliers above 5 mg/dL.
+
+```{r /boxplot}
+# Box plot for Serum Creatinine by Diabetes Status
+ggplot(heart_data, aes(x = factor(diabetes), y = serum_creatinine)) +
+  geom_boxplot(fill = "orange") +
+  labs(title = "Box Plot of Serum Creatinine by Diabetes Status", x = "Diabetes Status", y = "Serum Creatinine (mg/dL)")
+```
+This box plot compares serum creatinine levels (mg/dL) between patients with and without diabetes (0 = no diabetes, 1 = diabetes). Both groups have similar median creatinine levels, but there are numerous outliers in both, indicating higher creatinine levels for some individuals. Patients with diabetes appear to have slightly more variability in serum creatinine levels.
+
+```{r /plot}
+# Bar plot for Diabetes Status by Death Event
+ggplot(heart_data, aes(x = factor(diabetes), fill = factor(DEATH_EVENT))) +
+  geom_bar(position="dodge") +
+  labs(title="Count of Diabetes Status by Death Event", x="Diabetes Status", y="Count")
+
+# Bar plot for Anaemia Status by Death Event
+ggplot(heart_data, aes(x = factor(anaemia), fill = factor(DEATH_EVENT))) +
+  geom_bar(position="dodge") +
+  labs(title="Count of Anaemia Status by Death Event", x="Anaemia Status", y="Count")
+```
+Anaemia and Death Event:
+The chart shows that there is a higher number of patients without anaemia who died (represented by the red bars) compared to those who had anaemia (represented by the blue bars).
+
+Diabetes and Death Event: Similar to anaemia, there is a higher number of patients without diabetes who died (represented by the red bars) compared to those who had diabetes (represented by the blue bars).
+
+Diabetes and Death Event:
+Similar to anaemia, there is a higher number of patients without diabetes who died (represented by the red bars) compared to those who had diabetes (represented by the blue bars).
+
+## Detection of Outliers for Continuous Features
+For detecting the outliers, I am using the IQR method as the IQR method is more suitable here as data is skewed. This code detects outliers in continuous features using the IQR method and imputes them with the median of non-outlier values to ensure data consistency.
+```{r /iqr}
+cont_features <- c("age", "creatinine_phosphokinase", "ejection_fraction", "platelets", "serum_creatinine", "serum_sodium", "time")
+
+impute_outliers <- function(data, column) {
+  # Calculate Q1 and Q3
+  q1 <- quantile(data[[column]], 0.25, na.rm = TRUE)
+  q3 <- quantile(data[[column]], 0.75, na.rm = TRUE)
+  
+  #IQR
+  iqr <- q3 - q1
+ 
+  lower_bound <- q1 - (1.5 * iqr)
+  upper_bound <- q3 + (1.5 * iqr)
+
+  outlier_indices <- which(data[[column]] < lower_bound | data[[column]] > upper_bound)
+  
+  # Print the number of outliers detected
+  cat("Detected", length(outlier_indices), "outlier(s) in", column, "\n")
+  
+  # Impute outliers with the median of non-outlier values
+  if (length(outlier_indices) > 0) {
+    non_outlier_values <- data[[column]][-outlier_indices]
+    imputed_value <- median(non_outlier_values, na.rm = TRUE)
+    data[[column]][outlier_indices] <- imputed_value
+    cat("Imputed", length(outlier_indices), "outlier(s) in", column,
+        "with value:", imputed_value, "\n")
+  }
+  
+  return(data)
+}
+
+for (col in cont_features) {
+    heart_data <- impute_outliers(heart_data, col)
+}
+```
+I decided to impute the data instead of discarding it as the data set is small already.
+
+## Collinearity
+Pearson's correlation for Continuous variables
+```{r /corr}
+correlation_matrix <- cor(heart_data[cont_features], use = "complete.obs")
+
+#Print the correlation matrix
+cat("Correlation Matrix:\n")
+print(correlation_matrix)
+
+corrplot(correlation_matrix, method = "color",type = "upper", order = "hclust", addCoef.col = "black",tl.col = "black", tl.srt = 45)
+
+pairs(heart_data[, c("age", "creatinine_phosphokinase", "ejection_fraction", "platelets", "serum_creatinine", "serum_sodium", "time")], main = "Pairs Plot of Continuous Variables", pch = 19, col = 'blue')
+```
+The darker the blue, the stronger the positive correlation. The darker the red, the stronger the negative correlation. Age has a slight positive correlation with serum_creatinine. Serum_creatinine has a strong negative correlation with ejection_fraction. Creatinine_phosphokinase has a weak negative correlation with ejection_fraction. Ejection_fraction has a slight positive correlation with serum_sodium. Serum_creatinine and serum_sodium have a strong negative correlation (-0.77). Ejection_fraction and serum_creatinine have a strong negative correlation (-0.86).Age and serum_sodium have a strong negative correlation (-0.77).
+
+chi-sqaure test for categorical variables:
+```{r /chi-sq}
+contingency_table_anaemia_death <- table(heart_data$anaemia, heart_data$DEATH_EVENT)
+chi_square_result_anaemia_death <- chisq.test(contingency_table_anaemia_death)
+cat("Chi-Square Test between Anaemia and Death Event:\n")
+print(contingency_table_anaemia_death)
+print(chi_square_result_anaemia_death)
+
+contingency_table_diabetes_death <- table(heart_data$diabetes, heart_data$DEATH_EVENT)
+chi_square_result_diabetes_death <- chisq.test(contingency_table_diabetes_death)
+cat("\nChi-Square Test between Diabetes and Death Event:\n")
+print(contingency_table_diabetes_death)
+print(chi_square_result_diabetes_death)
+
+contingency_table_hbp_death <- table(heart_data$high_blood_pressure, heart_data$DEATH_EVENT)
+chi_square_result_hbp_death <- chisq.test(contingency_table_hbp_death)
+cat("\nChi-Square Test between High Blood Pressure and Death Event:\n")
+print(contingency_table_hbp_death)
+print(chi_square_result_hbp_death)
+```
+The results indicate that there is no statistically significant association between anaemia and death (p-value = 0.3073), a statistically insignificant association between diabetes and death (p-value = 1), and a statistically insignificant association between high blood pressure and death (p-value = 0.2141).
+
+## Evaluation of Distribution
+The below code chunk displays the histograms for the continuous features to check if the data is skewed or normal.
+```{r /dist}
+#plotting all the graphs in one grid
+hist_plots <- lapply(cont_features, function(var) {
+  ggplot(heart_data) +
+geom_histogram(aes_string(x = var), bins = 8, fill = "lightblue", color = "black") +
+labs(title = paste("Histogram of", var), x = var) +
+theme_minimal()
+})
+grid.arrange(grobs = hist_plots, ncol = 2)
+
+```
+Creatinine phosphokinase: The distribution appears to be right-skewed, with a long tail towards higher values.A logarithmic transformation could help normalize the distribution and reduce the impact of outliers. Ejection fraction: The distribution appears to be bimodal, with two distinct peaks. Transformations like a Box-Cox or power transformation could help adjust the shape of the distribution and make it more unimodal.Serum creatinine:The distribution appears to be right-skewed, similar to creatinine phosphokinase. A logarithmic or square root transformation could be considered to normalize the distribution. Serum sodium: The distribution appears to have a slightly skewed shape, though not as pronounced as the previous features.A minor transformation, such as standardization or min-max scaling, could be sufficient to adjust the distribution.
+
+I have plotted bar charts for the categorical variables.
+```{r /dist-cat}
+#distributions of cat variables
+cat_features <- c("anaemia", "diabetes", "high_blood_pressure", "sex", "smoking")
+
+plot_list <- list()
+cat_var <- 
+for (cat_var in cat_features) {
+    # Create a summary table with counts
+    count_data <- heart_data %>%
+        group_by(!!sym(cat_var)) %>%  # Use sym() to convert string to a symbol
+        summarise(count = n()) %>%
+        ungroup()
+
+    # bar chart
+    plot <- ggplot(count_data, aes_string(x = cat_var, y = "count")) +
+        geom_bar(stat = "identity", fill = "lightblue") +
+        labs(title = paste("Bar Chart of", cat_var), x = cat_var, y = "Count") +
+        theme_minimal() +
+        geom_text(aes_string(label = "count"), vjust = -0.5) # Add count labels
+
+    plot_list[[cat_var]] <- plot
+}
+
+grid.arrange(grobs = plot_list, ncol = 2) 
+```
+The "Bar Chart of anaemia" shows the count for different levels of anaemia, with the highest count around 129. The "Bar Chart of diabetes" depicts the counts for different levels of diabetes, with the highest count around 125. The "Bar Chart of high_blood_pressure" shows the counts for different levels of high blood pressure, with the highest count around 105.
+
+# Data Cleaning & Shaping
+## Identification of missing values
+Since there are no missing values I am going to randomly remove some values. This code chunk identifies columns to modify and randomly introduces missing values to 5% of rows in the platelets column, allowing assessment of handling strategies for incomplete data.
+```{r /na}
+na_values <- colSums(is.na(heart_data))
+na_values
+#Function to randomly introduce missing values
+introduce_missing_values <- function(data_frame, cols_to_modify, proportion) {
+    for (col in cols_to_modify) {
+        # Calculate the number of values to set as missing
+        n <- nrow(data_frame)
+        num_missing <- round(n * proportion)
+        indices <- sample(1:n, num_missing)
+        
+        # Set selected indices to NA
+        data_frame[indices, col] <- NA
+    }
+    return(data_frame)
+}
+
+cols_to_introduce_na <- c("platelets")
+
+#Introducing missing values
+heart_data <- introduce_missing_values(heart_data, cols_to_introduce_na, proportion = 0.05)
+```
+
+
+## Data imputation of missing data
+In the code chunk below Missing values in the platelets column are imputed with the column's mean, ensuring no missing data remains.It seems like the data in the feature platelets is normally distributed as seen in the histogram. So we can do mean imputation as it is simple to implement and preserves the overall mean of the dataset
+```{r /mean_imputation}
+summary(heart_data$platelets)
+mean_value <- mean(heart_data$platelets, na.rm = TRUE)
+
+# Mean Imputation
+heart_data$platelets[is.na(heart_data$platelets)] <- mean_value
+
+na_values_new1 <- colSums(is.na(heart_data))
+na_values_new1
+```
+
+## Normalization/standardization of feature values
+since the range of the features are varying we are normalising the features using min max normalization
+```{r /normalisation}
+# Min-Max Normalization Function
+normalize_min_max <- function(x) {
+    return((x - min(x)) / (max(x) - min(x)))
+}
+# Apply Min-Max Normalization
+heart_data <- heart_data %>%
+    mutate(across(all_of(cont_features), normalize_min_max))
+
+# Check the normalized dataset using Min-Max scaling
+cat("Normalized Data (Min-Max Scaling):\n")
+print(head(heart_data))
+```
+
+## Encoding 
+Encoding the categorical features:
+This approach uses One-Hot Encoding to convert categorical variables into binary format, creating separate columns for each category within a variable. This is essential for preparing the data for machine learning models, as most models require numerical input and do not handle categorical variables directly. By applying One-Hot Encoding, we preserve the categorical nature of the data while converting it into a usable format for analysis. The code first converts the specified categorical variables into factors. Then, it reshapes the data using pivot_longer to stack the categories into a single column, followed by the creation of a combined column (variable_value) to represent each unique category combination. Finally, pivot_wider is used to create individual columns for each category, filling missing values with zeros and counting the occurrences. This results in a One-Hot encoded dataset, suitable for machine learning models.
+```{r /encoding}
+# Perform One-Hot Encoding
+encoded <- heart_data %>%
+    mutate(across(c(anaemia, diabetes, high_blood_pressure, sex, smoking), as.factor)) %>%
+    pivot_longer(cols = c(anaemia, diabetes, high_blood_pressure, sex, smoking), 
+                 names_to = "variable", 
+                 values_to = "value") %>%
+    mutate(value = as.character(value)) %>%
+    unite("variable_value", variable, value) %>%
+    pivot_wider(names_from = "variable_value",
+                values_from = "variable_value",
+                values_fill = 0,
+                values_fn = length)
+str(encoded)
+```
+## Transformation of features to adjust distribution
+```{r /shapiro}
+shapiro_results <- lapply(encoded, function(x) {
+    if (is.numeric(x) || is.integer(x)) {
+        test_result <- shapiro.test(x)
+        return(test_result$p.value) 
+    } else {
+        return(NA)
+    }
+})
+
+p_values_matrix <- matrix(unlist(shapiro_results), nrow=1)
+colnames(p_values_matrix) <- colnames(encoded)
+
+# Print the p-values matrix
+print(p_values_matrix)
+```
+Based on the provided p-values, all features except serum_sodium have p-values less than 0.05, indicating they are not normally distributed and may require transformation.
+I wil be log transforming creatinine_phosphokinase, platelets, serum_creatinine, time as Log transformation is effective for reducing right skewness in data.
+
+```{r /transformation}
+encoded <- encoded %>%
+  mutate(
+    log_creatinine_phosphokinase = log(creatinine_phosphokinase + 1),  
+    log_platelets = log(platelets + 1),  
+    log_serum_creatinine = log(serum_creatinine + 1),
+    log_time = log(time + 1) 
+  )
+
+# Histogram of creatinine_phosphokinase
+p1 <- ggplot(encoded, aes(x = log_creatinine_phosphokinase)) +
+  geom_histogram(binwidth = 0.05, fill = "steelblue", color = "white") +
+  labs(title = "Histogram of log(creatinine_phosphokinase)")
+
+# Histogram of ejection_fraction
+p2 <- ggplot(encoded, aes(x = ejection_fraction)) +
+  geom_histogram(binwidth = 0.1, fill = "steelblue", color = "white") +
+  labs(title = "Histogram of ejection_fraction")
+
+# Histogram of serum_creatinine
+p3 <- ggplot(encoded, aes(x = log_serum_creatinine)) +
+  geom_histogram(binwidth = 0.1, fill = "steelblue", color = "white") +
+  labs(title = "Histogram of log(serum_creatinine)")
+
+grid.arrange(p1, p2, p3, nrow = 2, ncol = 2)
+```
+
+The histogram of creatinine_phosphokinase appears to be relatively symmetric, the values are concentrated around the middle of the range, indicating a distribution that is not heavily skewed. The histogram of serum_creatinine shows a clear left-skewed distribution. The ejection_fraction histogram exhibits a more complex distribution, with a potential bimodal pattern. 
+
+## PCA
+The code chunk calculates and visualizes the cumulative variance explained by the principal components, which helps in understanding how much of the dataset's variance is captured by each principal component.
+```{r /PCA}
+numeric <- encoded[, c("age", "log_creatinine_phosphokinase", "ejection_fraction", "anaemia_0","diabetes_0","high_blood_pressure_1","sex_1","smoking_0","anaemia_1","high_blood_pressure_0","smoking_1","diabetes_1","sex_0",
+                   "log_platelets", "log_serum_creatinine", "serum_sodium", "log_time")]
+
+final <- numeric
+
+#Applying PCA
+pca_result <- prcomp(numeric, scale. = TRUE)
+
+#variance
+summary(pca_result)
+
+plot(cumsum(pca_result$sdev^2) / sum(pca_result$sdev^2), 
+     xlab = "Number of Principal Components", 
+     ylab = "Cumulative Proportion of Variance Explained",
+     type = "b")
+
+encoded <- encoded
+```
+
+The data points are scattered throughout the principal component space, suggesting a relatively complex and diverse data distribution. The first two principal components explain around 41% of the total variance in the data, which is a relatively low percentage. 
+
+## Feature Engineering
+This code chunk compares the original features vs the log transformed features.
+```{r /features}
+#shapiro wilk to test for normallity
+shapiro_results <- data.frame(
+  Feature = c("creatinine_phosphokinase", "platelets", "serum_creatinine", "time"),
+  Original_P_Value = c(
+    shapiro.test(encoded$creatinine_phosphokinase)$p.value,
+    shapiro.test(encoded$platelets)$p.value,
+    shapiro.test(encoded$serum_creatinine)$p.value,
+    shapiro.test(encoded$time)$p.value
+  ),
+  Log_P_Value = c(
+    shapiro.test(encoded$log_creatinine_phosphokinase)$p.value,
+    shapiro.test(encoded$log_platelets)$p.value,
+    shapiro.test(encoded$log_serum_creatinine)$p.value,
+    shapiro.test(encoded$log_time)$p.value
+  )
+)
+print(shapiro_results)
+
+# Remove original features
+encoded <- encoded[, !names(encoded) %in% c("creatinine_phosphokinase", "time", "platelets", "serum_creatinine")]
+
+str(encoded)
+```
+
+Since the log features have better p values, Features I am removing: "creatinine_phosphokinase", "time", "platelets", "serum_creatinine"
+
+# Model Construction
+
+### creation of training & validation subsets
+```{r /train and val}
+# Split data into training and validation sets
+set.seed(123)
+train_indices <- sample(nrow(encoded), 0.8 * nrow(encoded), replace = FALSE)
+train_data <- encoded[train_indices, ]
+nrow(train_data)
+val_data <- encoded[-train_indices, ]
+nrow(val_data)
+prop.table(table(encoded$DEATH_EVENT))
+
+#train data set proportions
+prop.table(table(train_data$DEATH_EVENT))
+prop.table(table(val_data$DEATH_EVENT))
+```
+Since the proportions are same, we can move forward with model building.
+
+# Decision Trees
+```{r /decisiontrees}
+set.seed(123)
+
+#folds
+folds <- createFolds(encoded$DEATH_EVENT, k = 5)
+cv_scores <- numeric(5)
+
+# Train and evaluate the decision tree model using k-fold CV
+for (i in 1:5) {
+  test_indices <- folds[[i]]
+  train_indices <- unlist(folds[-i])
+ 
+  tree_model <- rpart(DEATH_EVENT ~ ., data = encoded[train_indices, ], method = "class", parms = list(split = "gini"))
+  
+  predictions <- predict(tree_model, encoded[test_indices, ], type = "class")
+  
+  predictions <- factor(predictions, levels = c(0, 1))  
+actuals <- factor(encoded$DEATH_EVENT[test_indices], levels = c(0, 1))
+  conf_matrix_tree <- confusionMatrix(predictions, actuals)
+
+  cv_scores[i] <- conf_matrix_tree$overall["Accuracy"]
+}
+rpart.plot(tree_model)
+```
+
+The decision tree model splits data at each node based on feature values, making predictions based on these decisions.The approach utilizes k-fold cross-validation (CV) to assess the performance of a decision tree model on predicting the target variable DEATH_EVENT. K-fold CV is a robust technique that splits the data into 5 subsets (folds), training the model on 4 folds and testing it on the remaining fold. This process is repeated 5 times, each time with a different fold as the test set, allowing for a more reliable estimate of the model's generalization ability. By using cross-validation, we ensure the model is evaluated on multiple train-test splits, reducing the potential for overfitting and providing a better estimate of how the model will perform on unseen data.
+
+The tree shows that if log_time is greater than or equal to 0.22, there is a 100% probability of some outcome. If log_time is less than 0.22, there is a 32% probability. If log_serum_creatinine is less than 0.47, that appears to be a positive prognostic indicator. Ejection fraction is also an important factor - if it is greater than or equal to 0.36, there is only a 9% probability, whereas if it is below 0.36, the probability increases to 52%.
+
+```{r /cp_for_decisiontree}
+#tuning of hyperparameters for Decision Tree
+#cp = 0.01
+tree_model <- rpart(DEATH_EVENT ~ ., data = train_data, method = "class", control = rpart.control(cp = 0.01))
+
+#cp plot
+plotcp(tree_model)
+
+#optimal cp
+optimal <- tree_model$cptable[which.min(tree_model$cptable[, "xerror"]), "CP"]
+
+#pruning the tree
+prune <- prune(tree_model, cp = optimal)
+rpart.plot(prune)
+
+val_data$DEATH_EVENT <- factor(val_data$DEATH_EVENT, levels = c(0, 1))
+
+#Predict with the pruned tree
+predictions <- predict(prune, val_data, type = "class")
+
+#Convert predictions to factor with the same levels as val_data$DEATH_EVENT
+predictions <- factor(predictions, levels = levels(val_data$DEATH_EVENT))
+
+conf_matrix_tree <- confusionMatrix(predictions, val_data$DEATH_EVENT)
+accuracy <- conf_matrix_tree$overall['Accuracy']
+TPR <- conf_matrix_tree$byClass['Sensitivity']  
+TNR <- conf_matrix_tree$byClass['Specificity'] 
+
+print(paste("Accuracy for pruned tree:", round(accuracy, 4)))
+print(paste("True Positive Rate for pruned tree:", round(TPR, 4)))
+print(paste("True Negative Rate for pruned tree:", round(TNR, 4)))
+```
+The above code trains the decision tree model with cp of 0.01. This approach tunes the decision tree's complexity by adjusting the complexity parameter (cp) to prevent overfitting, pruning the tree to the optimal size based on cross-validation error, and evaluating the pruned model's performance on validation data using accuracy, true positive rate (TPR), and true negative rate (TNR). This ensures a more generalized and efficient model. By seeing the plot we can conclude that with a sharp drop-off in error as the tree size goes from 1 to 2, and then a more gradual decline as the tree size increases further. This suggests that a relatively small tree model may be sufficient to achieve good predictive performance.
+
+```{r /bagged_tree}
+#bagged model for decision tree
+set.seed(123)
+
+bagged_model <- bagging(DEATH_EVENT ~ ., data = encoded, nbagg = 50, coob = TRUE)
+
+# Out-of-Bag Error
+print(paste("Out-of-Bag Error:", round(bagged_model$err, 4)))
+
+# Evaluate the Bagged Model on Validation Data
+bagging_predictions <- predict(bagged_model, newdata = val_data)
+
+if (is.numeric(bagging_predictions)) {
+  bagging_predictions <- ifelse(bagging_predictions > 0.5, 1, 0)
+}
+
+# Ensuring both predictions and actuals are factors
+bagging_predictions <- factor(bagging_predictions, levels = c(0, 1))
+actuals <- factor(val_data$DEATH_EVENT, levels = c(0, 1))
+
+# Confusion Matrix
+conf_matrix_bagged <- confusionMatrix(bagging_predictions, actuals)
+
+# Metrics
+accuracy_bagged <- conf_matrix_bagged$overall["Accuracy"]
+TPR_bagged <- conf_matrix_bagged$byClass["Sensitivity"]
+TNR_bagged <- conf_matrix_bagged$byClass["Specificity"]
+
+print(paste("Accuracy for Bagged Model:", round(accuracy_bagged, 4)))
+print(paste("True Positive Rate for Bagged Model:", round(TPR_bagged, 4)))
+print(paste("True Negative Rate for Bagged Model:", round(TNR_bagged, 4)))
+```
+The bagged model has an out-of-bag error of 34.94%, indicating that, on average, it misclassifies about 35% of the samples. However, its accuracy on the validation set is 83.33%, which is relatively high. The true positive rate (TPR) of 90.48% shows that the model is good at correctly identifying positive cases (DEATH_EVENT = 1), while the true negative rate (TNR) of 66.67% suggests that it is less effective at identifying negative cases (DEATH_EVENT = 0).
+
+# Logistic Regression
+## creation of model B with proper data encoding
+```{r /logisticmodel}
+model_formula <- as.formula("DEATH_EVENT ~ age + ejection_fraction + serum_sodium + anaemia_0 + diabetes_0 + high_blood_pressure_1 + sex_1+ smoking_0 + high_blood_pressure_0 + smoking_1 + anaemia_1 + diabetes_1 + sex_0 + log_creatinine_phosphokinase + log_platelets + log_serum_creatinine + log_time")
+
+model <- glm(model_formula, data = train_data, family = "binomial")
+
+step_model <- step(model, direction = "backward", test = "Chisq")
+summary(step_model)
+```
+
+The most significant predictors of death event are age, ejection fraction, log serum creatinine, and log time, with all other variables being less impactful.
+
+```{r /metrics}
+#holdout method
+predictions_step <- predict(model, newdata = val_data, type = "response")
+predicted_classes <- ifelse(predictions_step > 0.5, 1, 0)
+
+conf_matrix_step <- table(Predicted = predicted_classes, Actual = val_data$DEATH_EVENT)
+
+accuracy_logistic <- sum(diag(conf_matrix_step)) / sum(conf_matrix_step)
+true_positive_rate <- conf_matrix_step[2,2] / sum(conf_matrix_step[,2])
+true_negative_rate <- conf_matrix_step[1,1] / sum(conf_matrix_step[,1])
+
+print(conf_matrix_step)
+print(paste("Accuracy:", round(accuracy_logistic, 4)))
+print(paste("True Positive Rate:", round(true_positive_rate, 4)))
+print(paste("True Negative Rate:", round(true_negative_rate, 4)))
+```
+## k fold CV for logistic regression
+```{r /kfoldcv}
+set.seed(123)
+
+#Create 5 folds for cross-validation
+folds <- createFolds(encoded$DEATH_EVENT, k = 5)
+cv_scores <- numeric(5)
+
+for (i in 1:5) {
+  test_indices <- folds[[i]]
+  train_indices <- unlist(folds[-i])
+  model <- glm(model_formula, data = encoded[train_indices, ], family = "binomial")
+  predictions <- predict(model, newdata = encoded[test_indices, ], type = "response")
+  predicted_classes <- ifelse(predictions > 0.5, 1, 0)
+  
+
+  conf_matrix_step <- table(Predicted = predicted_classes, Actual = encoded$DEATH_EVENT[test_indices])
+  
+  accuracy <- sum(diag(conf_matrix_step)) / sum(conf_matrix_step)
+  
+  # Store accuracy score
+  cv_scores[i] <- accuracy
+}
+print(conf_matrix_step)
+#average accuracy across all folds
+avg_accuracy <- mean(cv_scores)
+TPR_logistic <- conf_matrix_step[2,2] / sum(conf_matrix_step[,2])
+TNR_logistic <- conf_matrix_step[1,1] / sum(conf_matrix_step[,1])
+print(paste("Accuracy:", round(accuracy_logistic, 4)))
+print(paste("True Positive Rate:", round(TPR_logistic, 4)))
+print(paste("True Negative Rate:", round(TNR_logistic, 4)))
+```
+The accuracy with k fold cross validation is better than the bagged model.
+Logistic regression is a low-variance model, similar to SVM with a linear kernel. Bagging is unlikely to significantly improve performance because logistic regression is already stable across different training sets.
+
+# SVM
+## creation of model C with proper data encoding
+```{r /svm}
+#Set seed
+set.seed(123)
+
+train_data$DEATH_EVENT <- as.factor(train_data$DEATH_EVENT)
+
+svm_model <- svm(DEATH_EVENT ~ age + ejection_fraction + serum_sodium + anaemia_0 + diabetes_0 + high_blood_pressure_1 + sex_1 + smoking_0 + high_blood_pressure_0 + smoking_1 + anaemia_1 + diabetes_1 + sex_0 + log_creatinine_phosphokinase + log_platelets + log_serum_creatinine + log_time, data = train_data, type = "C-classification", kernel = "linear")
+
+#predictions
+predictions_svm <- predict(svm_model, newdata = val_data)
+
+accuracy_svm <- mean(predictions_svm == val_data$DEATH_EVENT)
+print(paste("Accuracy for SVM:", accuracy_svm))
+
+if(is.factor(val_data$DEATH_EVENT)) {
+ 
+  confusion_matrix_svm <- table(predictions_svm, val_data$DEATH_EVENT)
+  print(confusion_matrix_svm)
+}
+```
+## K fold model for SVM
+```{r /svm_kfold}
+# k fold cross-validation for SVM
+k <- 5  
+confusion_matrices <- list()
+folds <- sample(1:k, nrow(train_data), replace = TRUE)
+
+cv_errors <- numeric(k)
+TPR_svm <- numeric(k) 
+TNR_svm <- numeric(k) 
+
+for (i in 1:k) {
+
+  fold_indices <- folds == i
+  fold_train <- train_data[!fold_indices, ]  
+  fold_validation <- train_data[fold_indices, ]  
+  
+  # Train the SVM model
+  svm_model_fold <- svm(DEATH_EVENT ~ age + ejection_fraction + serum_sodium + anaemia_0 + diabetes_0 + high_blood_pressure_1 + sex_1 + smoking_0 + high_blood_pressure_0 + smoking_1 + anaemia_1 + diabetes_1 + sex_0 + log_creatinine_phosphokinase + log_platelets + log_serum_creatinine + log_time, 
+                        data = fold_train, type = "C-classification", kernel = "linear")
+  
+  predictions_fold <- predict(svm_model_fold, newdata = fold_validation)
+  
+  accuracy_fold <- mean(predictions_fold == fold_validation$DEATH_EVENT)
+  
+  # Calculate confusion matrix for the fold
+  conf_matrix_svm <- confusionMatrix(factor(predictions_fold), factor(fold_validation$DEATH_EVENT))
+  confusion_matrices[[i]] <- conf_matrix_svm
+  
+  # Accuracy
+  cv_errors[i] <- accuracy_fold
+  
+  # TPR and TNR calculation
+  TPR_svm[i] <- conf_matrix_svm$byClass['Sensitivity'] 
+  TNR_svm[i] <- conf_matrix_svm$byClass['Specificity'] 
+}
+
+#Mean Accuracy, TPR and TNR across all folds
+mean_accuracy_svm <- mean(cv_errors)
+mean_TPR_svm <- mean(TPR_svm)
+mean_TNR_svm <- mean(TNR_svm)
+
+print(paste("Mean Accuracy for SVM with", k, "fold cross-validation:", round(mean_accuracy_svm, 4)))
+print(paste("Mean True Positive Rate for SVM:", round(mean_TPR_svm, 4)))
+print(paste("Mean True Negative Rate for SVM:", round(mean_TNR_svm, 4)))
+
+```
+
+K fold cross validation impoved the performance of the SVM model.SVMs are low-variance, high-bias models, especially when using a linear kernel.
+Bagging does not typically improve the performance of low-variance models because there isn't much variance to reduce.
+
+## hyperparameter tuning for SVM
+```{r /hyperparamters_svm}
+#grid of hyperparameters
+C_values <- c(0.01, 0.1, 1,2.5,5,7.5, 10,15)
+gamma_values <- c(0.05, 0.1, 0.2, 0.5,1,2.5,5,10,20)
+
+best_accuracy <- 0
+best_model <- NULL
+
+#Perform grid search
+for (C in C_values) {
+  for (gamma in gamma_values) {
+    
+    # Train the SVM model with the current hyperparameters
+    svm_model <- svm(DEATH_EVENT ~ age + ejection_fraction + serum_sodium + 
+                     anaemia_0 + diabetes_0 + high_blood_pressure_1 + sex_1 + smoking_0 + high_blood_pressure_0 + smoking_1 + anaemia_1 + diabetes_1 + sex_0 + log_creatinine_phosphokinase + log_platelets + log_serum_creatinine + log_time,
+                     data = train_data,
+                     type = "C-classification",
+                     kernel = "radial",
+                     cost = C,
+                     gamma = gamma)
+    
+    # Evaluate the model on the validation set
+    predictions_svm <- predict(svm_model, newdata = val_data)
+    accuracy_svm <- mean(predictions_svm == val_data$DEATH_EVENT)
+    
+    if (accuracy_svm > best_accuracy) {
+      best_accuracy <- accuracy_svm
+      best_model <- svm_model
+    }
+  }
+}
+
+print(paste("Best accuracy:", best_accuracy))
+```
+
+After tuning the hyperparameters, accuracy is 80%.
+
+## comparison of models and interpretation
+```{r /comparison}
+#metrics
+metrics <- data.frame(
+  Model = c("Logistic Regression", "Decision Tree", "SVM"),
+  Accuracy = c(accuracy_logistic, accuracy_bagged, mean_accuracy_svm),
+  TPR = c( TPR_logistic,TPR_bagged, mean_TPR_svm),
+  TNR = c(TNR_logistic, TNR_bagged,  mean_TNR_svm)
+)
+
+print(metrics)
+# Reshape data for plotting
+metrics_long <- tidyr::pivot_longer(metrics, cols = c("Accuracy", "TPR", "TNR"), 
+                                     names_to = "Metric", values_to = "Value")
+
+#bar plot
+ggplot(metrics_long, aes(x = Model, y = Value, fill = Metric)) +
+  geom_bar(stat = "identity", position = position_dodge()) +
+  labs(title = "Model Performance Comparison",
+       x = "Model",
+       y = "Score") +
+  theme_minimal() +
+  scale_fill_brewer(palette = "Set1") 
+```
+
+The Decision tree and SVM is better is terms of performance as compared to Logistic Regression for this data.
+
+## appropriateness of chosen models for given data
+Decision trees are intuitive, easy to interpret, and useful for handling both categorical and continuous data. They can model non-linear relationships and interactions between features, which is important when analyzing complex health-related data like heart failure, where different risk factors (e.g., age, ejection fraction, serum sodium) can interact in non-linear ways. Logistic regression is a well-established method for binary classification problems, such as predicting whether a heart failure patient will experience a death event (DEATH_EVENT = 1 or 0). It provides clear probabilities for outcomes and allows easy interpretation of the relationship between features and the outcome, making it highly suitable for clinical data where you need to understand the influence of various risk factors on patient outcomes. SVM is effective for classification tasks, especially in high-dimensional feature spaces, and can capture complex, non-linear decision boundaries using kernel tricks. It is particularly useful when there is a clear margin of separation between classes (such as surviving vs. deceased patients) and can handle outliers well, which is common in medical datasets.
+
+# Ensemble model
+```{r /ensemble}
+createEnsemble <- function(bagged_model, step_model, svm_model_fold, data) {
+  # Predictions from the models
+  predictions_tree <- predict(bagged_model, newdata = data)
+  predictions_step <- predict(step_model, newdata = data, type = "response")
+  predictions_svm <- predict(svm_model_fold, newdata = data, type = "prob")
+  
+  #apply threshold to convert step model probabilities to binary predictions
+  threshold <- 0.5
+  predicted_classes_step <- ifelse(predictions_step > threshold, 1, 0)
+  
+  #if the bagged model returns probabilities, apply threshold
+  if (is.numeric(predictions_tree)) {
+    predicted_classes_tree <- ifelse(predictions_tree > threshold, 1, 0)
+  } else {
+
+    predicted_classes_tree <- as.numeric(predictions_tree)
+  }
+  
+  # Convert SVM predictions directly to numeric
+  predicted_classes_svm <- as.numeric(predictions_svm)
+  
+  # Combine predictions by majority voting
+  combined_predictions <- data.frame(
+    tree = predicted_classes_tree,
+    step = predicted_classes_step,
+    svm = predicted_classes_svm
+  )
+  
+  # Majority voting function
+  majority_vote <- function(x) {
+    as.numeric(names(sort(table(x), decreasing = TRUE)[1]))
+  }
+  
+  final_predictions <- apply(combined_predictions, 1, majority_vote)
+  
+  return(final_predictions)
+}
+
+# Adjust step_model output to match class labels
+predicted_classes_step <- ifelse(predictions_step > 0.5, 1, 0)
+
+ensemble_predictions <- createEnsemble(bagged_model = bagged_model, step_model = step_model, svm_model_fold = svm_model_fold, data = val_data)
+
+if (length(ensemble_predictions) != length(val_data$DEATH_EVENT)) {
+    stop("Length of predictions does not match length of actual values.")
+}
+
+# Convert predictions and actuals to factors
+ensemble_predictions <- factor(ensemble_predictions, levels = c(0, 1))
+actuals <- factor(val_data$DEATH_EVENT, levels = c(0, 1))
+
+
+conf_matrix_ensemble <- confusionMatrix(ensemble_predictions, actuals)
+
+accuracy_ensemble <- conf_matrix_ensemble$overall['Accuracy']
+
+tpr <- conf_matrix_ensemble$byClass['Sensitivity']
+
+# True Negative Rate (TNR) - Specificity
+tnr <- conf_matrix_ensemble$byClass['Specificity']
+
+# Print results
+print(paste("Accuracy for Ensemble Model:", accuracy_ensemble))
+print(paste("True Positive Rate (TPR):", tpr))
+print(paste("True Negative Rate (TNR):", tnr))
+
+```
+
+The ensemble model achieved an accuracy of 83.33%, demonstrating strong predictive performance. The True Positive Rate (TPR) of 88.1% indicates that the model is effective at correctly identifying positive cases, while the True Negative Rate (TNR) of 72.2% suggests moderate performance in identifying negative cases. Overall, the ensemble approach shows a balanced trade-off between sensitivity and specificity.
+
+## bagged ensemble 
+```{r /bagged_ensemble}
+createBaggingEnsemble <- function(data, n_models = 10) {
+  set.seed(123)
+
+  models <- list()
+  
+  # Train `n_models` decision trees on bootstrap samples
+  for (i in 1:n_models) {
+    # Create a bootstrap sample
+    bootstrap_sample <- data[sample(1:nrow(data), replace = TRUE), ]
+    
+    # Train a decision tree on the bootstrap sample
+    models[[i]] <- rpart(DEATH_EVENT ~ ., data = bootstrap_sample, method = "class")
+  }
+  
+  # Function to make predictions using all models and aggregate by majority vote
+  predictBagging <- function(models, newdata) {
+    # Collect predictions from all models
+    all_predictions <- sapply(models, function(model) predict(model, newdata, type = "class"))
+    
+    # Majority voting for each observation
+    final_predictions <- apply(all_predictions, 1, function(row) {
+      as.numeric(names(sort(table(row), decreasing = TRUE)[1]))
+    })
+    
+    return(final_predictions)
+  }
+  
+  return(list(models = models, predict = predictBagging))
+}
+
+#Train bagging ensemble
+bagging_ensemble <- createBaggingEnsemble(data = train_data, n_models = 10)
+
+bagging_predictions <- bagging_ensemble$predict(bagging_ensemble$models, val_data)
+
+#Convert predictions and actuals to factors
+bagging_predictions <- factor(bagging_predictions, levels = c(0, 1))
+actuals <- factor(val_data$DEATH_EVENT, levels = c(0, 1))
+
+#Create confusion matrix for bagging model
+conf_matrix_bagging <- confusionMatrix(bagging_predictions, actuals)
+
+accuracy_bagging <- conf_matrix_bagging$overall['Accuracy']
+TPR_bagging <- conf_matrix_bagging$byClass['Sensitivity']
+TNR_bagging <- conf_matrix_bagging$byClass['Specificity']
+
+print(paste("Accuracy for Bagging Model:", round(accuracy_bagging, 4)))
+print(paste("True Positive Rate for Bagging Model:", round(TPR_bagging, 4)))
+print(paste("True Negative Rate for Bagging Model:", round(TNR_bagging, 4)))
+```
+
+The bagged model's accuracy is lower than that of the original model.
+
+## comparison of ensemble to individual models
+
+I am comparing the metrics and then plotting a bar graph.
+```{r /compare}
+metrics <- data.frame(
+  Model = c("Logistic Regression", "Decision Tree", "SVM", "Ensemble"),
+  Accuracy = c(accuracy_logistic, accuracy_bagged, mean_accuracy_svm, accuracy_ensemble),
+  TPR = c(TPR_logistic, TPR_bagged, mean_TPR_svm, tpr),
+  TNR = c(TNR_logistic, TNR_bagged, mean_TNR_svm, tnr)
+)
+
+metrics_long <- tidyr::pivot_longer(metrics, cols = c("Accuracy", "TPR", "TNR"), 
+                                     names_to = "Metric", values_to = "Value")
+print(metrics)
+
+#bar plot
+ggplot(metrics_long, aes(x = Model, y = Value, fill = Metric)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7) +
+  labs(title = "Model Performance Comparison",
+       x = "Model",
+       y = "Score") +
+  theme_minimal(base_size = 15) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), 
+        legend.position = "top") +
+  scale_fill_brewer(palette = "Set3") +
+  scale_y_continuous(labels = scales::percent) + 
+  theme(plot.title = element_text(hjust = 0.5, size = 16, face = "bold"))
+
+```
+The accuracy for al the models is similar. The accuracy for Logistic Regression model is slightly lower.
+
+## application of ensemble to make a prediction
+
+for this I will use one set of observations (an entire row) of the dataset. The Target variable DEATH_EVENT's value is 1. (It is the first row of the dataset)
+
+```{r /application}
+#new data
+new_data <- data.frame(
+  age = 0.63,
+  ejection_fraction = 0.1176,
+  serum_sodium = 0.217,
+  anaemia_0 = 1,
+  diabetes_0 = 1,
+  high_blood_pressure_1 = 1,
+  sex_1 = 1,
+  smoking_0 = 1,
+  high_blood_pressure_0 = 0,
+  smoking_1 = 0,
+  anaemia_1 = 0,
+  diabetes_1 = 0,
+  sex_0 = 0,
+  log_creatinine_phosphokinase = -0.753877,
+  log_platelets = -0.7221689,
+  log_serum_creatinine = -0.6061358,
+  log_time = 0
+)
+
+# Make predictions on the new data using the ensemble model
+ensemble_prediction_new <- createEnsemble(bagged_model, step_model, svm_model_fold, new_data)
+
+# Print the prediction result
+print(paste("Prediction:", ensemble_prediction_new))
+
+#re checking from the dataset
+print(heart_data$DEATH_EVENT[1])
+
+```
+The ensemble model correctly predicts the value of 1 for the target variable DEATH_EVENT. 
